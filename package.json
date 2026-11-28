@@ -1,20 +1,23 @@
 {
   "name": "biq-x402-agentkit",
-  "version": "0.1.0",
-  "description": "Solana Agent Kit + x402 v2: an agent that pays per call for Blockchain IQ market data on Solana mainnet",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
+  "version": "0.2.0",
+  "description": "Holiday agent: buys market intelligence on the x402 data exchange (Blockchain IQ, Solana mainnet) using a Solana Agent Kit wallet — every answer costs a few cents, settled on-chain.",
   "type": "module",
+  "scripts": {
+    "start": "node ask.mjs brief",
+    "test": "node ask.mjs catalog",
+    "digest": "node ask.mjs digest"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
   "dependencies": {
     "@scure/base": "^2.4.0",
     "@solana/kit": "^8.6.0",
     "@solana/web3.js": "^1.99.0",
     "@x402/fetch": "^2.32.0",
     "@x402/svm": "^2.32.0",
-    "bs58": "^6.0.0",
     "dotenv": "^18.0.10",
     "solana-agent-kit": "^2.0.10"
   }

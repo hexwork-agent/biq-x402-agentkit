@@ -1,123 +1,132 @@
 # biq-x402-agentkit
 
-**An agent that pays per call for market data.** Solana Agent Kit wallet +
-x402 v2 (SAP-402) settlement on **Solana mainnet**, buying from the
-[Blockchain IQ x402 API](https://www.blockchainiq.co/api/x402/v1).
+Holiday agent for the Blockchain IQ x402 contest. It answers market questions by **buying**
+the answer on the x402 data exchange: every call is paywalled (HTTP 402), the agent signs a
+USDC transfer on Solana mainnet itself, and retries with the payment proof. No server, no
+API key — just a wallet and a budget.
 
-Entry for the Blockchain IQ *Happy Holidays* build contest, slot
-**Solana Agent Kit**.
+Two modes:
 
-The agent's only data source is paywalled: every request first gets
-`HTTP 402 Payment Required`, the agent signs the USDC transfer itself,
-retries with the payment proof, and receives the data plus an on-chain
-settlement receipt (`PAYMENT-RESPONSE` header with the transaction
-signature).
-
-```
-agent --(GET /api/x402/v1/brief)--> Blockchain IQ
-        <-- 402 + PAYMENT-REQUIRED (accepts: exact, solana mainnet, USDC)
-agent signs USDC transfer (x402 v2 PAYMENT-SIGNATURE)
-agent --(retry with payment)-------> Blockchain IQ
-        <-- 200 + data + PAYMENT-RESPONSE { success, payer, transaction, network }
-```
-
-## What's inside
-
-- `ask.mjs` — the agent. One file, deterministic, no LLM key required:
-  - Solana Agent Kit `KeypairWallet` holds the identity.
-  - Official x402 v2 SDK (`@x402/fetch` + `@x402/svm`) builds and signs the
-    payment, capped at **$0.10 per call** (hard policy).
-  - Routes questions to endpoints and prints the data + settlement receipt.
-
-## Setup
-
-Requires Node.js >= 20 and a Solana wallet with a little USDC on mainnet
-(the x402 facilitator pays the transaction fee; a dust amount of SOL keeps
-you safe).
-
-```bash
-npm install
-
-# .env — copy from .env.example
-SOLANA_PRIVATE_KEY=<base58 or JSON byte array of your keypair>
-```
+- **single question** — one paid call, one on-chain receipt
+- **digest** — the agent plans a shopping list of data purchases *within a USDC budget*,
+  buys each one, and reports every settlement in a single JSON
 
 ## Run
 
 ```bash
-node ask.mjs brief        # $0.01 — market brief (coins + upcoming events)
-node ask.mjs stablecoins  # $0.02 — Circle USDC/EURC snapshot (free until 2026-11-30)
-node ask.mjs macro        # $0.05 — US macro indicators
-node ask.mjs calendar     # $0.03 — economic + crypto calendar, next 90 days
-node ask.mjs catalog      # free — verify the flow without paying
+npm install
+cp .env.example .env      # put SOLANA_PRIVATE_KEY in (any mainnet USDC wallet)
+node ask.mjs brief        # $0.01 market brief (default)
+node ask.mjs stablecoins  # $0.02 USDC/EURC snapshot (free until 2026-11-30)
+node ask.mjs macro        # $0.05 US macro indicators
+node ask.mjs calendar     # $0.03 economic + crypto calendar
+node ask.mjs x402         # $0.02 x402 seller roster
+node ask.mjs catalog      # free, no payment — verify the flow
+
+# digest mode: buys the list within a budget (default $0.08)
+node ask.mjs digest          # brief + stablecoins + macro, ~$0.08 worst case
+node ask.mjs digest 0.03     # tighter budget: brief + stablecoins, macro skipped
 ```
 
-Example output (truncated):
+`npm start` runs the brief; `npm test` runs the free catalog check (exit 0).
+
+## Digest mode (budgeted shopping list)
+
+```
+[digest] budget $0.08: plan = [brief, stablecoins, macro]
+```
+
+The agent has a fixed shopping list in priority order (brief → stablecoins → macro) and a
+USDC budget. It plans **up front** using catalog list prices (worst case — promotions like
+the stablecoins free week only make the real spend lower), then executes each purchase:
+402 → sign → retry → receipt. A purchase that would break the budget is skipped with a
+reason; a call that fails is recorded and does not abort the rest of the list. Output is one
+JSON report:
 
 ```json
 {
-  "question": "brief",
-  "route": "/api/x402/v1/brief",
-  "price": "$0.01",
-  "latencyMs": 2517
-}
-
-PAYMENT RECEIPT (PAYMENT-RESPONSE):
-{
-  "success": true,
-  "payer": "9ViLeGJzsb4PRkvmZhTWovfQqdEjM5bcurM8g6gFac82",
-  "transaction": "4zZe3jY7CDKoC2C9pum4UtuuyMAVBK6EP2g7urSmAN6ZHoB6597SH7xAGsmXghECBqFLysWh12jcguryJTS5qtoN",
-  "network": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+  "digest": {
+    "wallet": "9ViL...ac82",
+    "budgetUsdc": "0.08",
+    "plannedUsdc": "0.08",
+    "purchasesPlanned": ["brief", "stablecoins", "macro"],
+    "purchasesSettled": 3,
+    "settlements": [
+      { "question": "brief", "transaction": "ErUX...", "network": "solana:5eyk..." }
+    ]
+  },
+  "purchases": [ { "question": "brief", "ok": true, "receipt": { ... }, "data": "..." } ]
 }
 ```
 
-The `transaction` field is the on-chain USDC settlement — inspectable at
-`https://solscan.io/tx/4zZe3jY7CDKoC2C9pum4UtuuyMAVBK6EP2g7urSmAN6ZHoB6597SH7xAGsmXghECBqFLysWh12jcguryJTS5qtoN`.
+## What it does
+
+1. Builds a **Solana Agent Kit** wallet (`solana-agent-kit` `KeypairWallet`) from the key in `.env`.
+2. Wraps `fetch` with an **x402 v2 client** (`@x402/fetch` + `@x402/svm`) using the `ExactSvmScheme`
+   on the Solana mainnet network, USDC only, with a hard client-side cap of $0.10 per call.
+3. Calls `https://www.blockchainiq.co/api/x402/v1/<route>`. The first attempt gets `402 Payment
+   Required`; the client signs the USDC payment, retries, and gets `200` plus a
+   `PAYMENT-RESPONSE` header containing the on-chain transaction.
+4. Prints the data, the receipt, and the settlement transaction (verifiable on any Solana explorer).
 
 ## How it works
 
-1. **Wallet** — the keypair becomes a Solana Agent Kit `KeypairWallet`
-   (identity for the agent) and a `@solana/kit` keypair signer (payment
-   signer). Same key, two roles.
-2. **Policy** — the x402 client registers a payment policy: only
-   `scheme=exact` on `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`
-   (mainnet CAIP-2), only the real USDC mint
-   `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, and only amounts
-   <= 100,000 base units ($0.10). Anything else is refused before signing.
-3. **Payment** — `wrapFetchWithPayment` intercepts the 402, decodes the
-   `PAYMENT-REQUIRED` header, the `ExactSvmScheme` builds a SPL-USDC
-   transfer to the seller's `payTo` address, signs it, and retries with
-   the base64 `PAYMENT-SIGNATURE` header (x402 v2).
-4. **Receipt** — the server's `PAYMENT-RESPONSE` header is decoded and
-   printed: settlement status, payer, and the transaction signature.
+- **Discovery (free):** `GET /api/x402/v1` returns the catalog, price classes and payment rails —
+  no payment needed. `node ask.mjs catalog` uses this to prove the flow costs nothing.
+- **Payment (x402 v2 / SAP-402):** on `402`, the `PAYMENT-REQUIRED` header carries the exact
+  amount, the `payTo` address and the scheme. The Solana scheme (`ExactSvmScheme`) signs a
+  `Transfer` of USDC (a SPL token — the client handles decimals) and the retry includes the
+  `PAYMENT` header. The API verifies, settles and returns `PAYMENT-RESPONSE` with the tx hash.
+- **Policy:** the client only pays requests on `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` for the
+  USDC mint, and only up to the configured cap — anything else is refused before signing.
+- **Budget:** digest mode plans against list prices before spending a cent, so total spend is
+  known in advance and can never exceed the budget.
 
 ## Extending to a full LLM agent
 
-The deterministic router in `ask.mjs` is intentionally LLM-free so the
-paid path always works with zero external keys. To make it conversational,
-wrap `fetchWithPayment` as a tool and give it to any agent framework —
-e.g. the Solana Agent Kit's own tool factories:
+The deterministic CLI above is the core. To make it conversational, keep the paid fetch and add
+an LLM loop with a SAK tool — the wallet and signer are already built:
 
 ```js
-import { SolanaAgentKit, createVercelAITools, KeypairWallet } from "solana-agent-kit";
-// ... build the wallet as in ask.mjs, then:
-const agent = new SolanaAgentKit(wallet, rpcUrl, { OPENAI_API_KEY });
-// expose ask() from ask.mjs as a custom tool ("buy market data from BIQ")
-const tools = createVercelAITools(agent, [ ...agent.actions, biqDataTool ]);
+import { SolanaAgentKit } from "solana-agent-kit";
+const agent = new SolanaAgentKit({
+  wallet: agentKitWallet,
+  // provider: your LLM (OpenAI, Anthropic, ...),
+  tools: [
+    { name: "buy_brief", description: "Buy the market brief ($0.01)",
+      execute: async ({ question }) => buyData("brief") }, // reuses the paid fetch
+  ],
+});
 ```
 
-Now the LLM decides *what to buy*; the x402 layer decides *how to pay*.
-The $0.10 policy cap stays the single source of spending truth in both.
+The point of the entry: **the data itself is the paid tool call.** The agent's capability to
+"know the market" is metered per question and settled on-chain.
+
+## Files
+
+- `ask.mjs` — the agent: wallet, x402 policy, paid fetch, digest planner, CLI
+- `package.json` / `package-lock.json` — pinned dependencies (`npm ci` works)
+- `.env.example` — `SOLANA_PRIVATE_KEY` (+ optional `RPC_URL`)
+
+## Safety
+
+- Hard $0.10/call client cap; digest budgets default to $0.08 (full list worst case).
+- Pays only the USDC mint on Solana mainnet, only to the `payTo` in the 402 challenge.
+- Free `catalog` route for zero-cost smoke testing.
 
 ## Contest entry
 
-- Contest: Blockchain IQ Happy Holidays Build Contest (closes 2026-12-25)
-- Slot: Solana Agent Kit
-- Paid call for this entry: `GET /api/x402/v1/brief`, $0.01 USDC,
-  settlement tx `4zZe3jY7CDKoC2C9pum4UtuuyMAVBK6EP2g7urSmAN6ZHoB6597SH7xAGsmXghECBqFLysWh12jcguryJTS5qtoN`
-  (Solana mainnet, 2026-11-28 18:52 UTC)
-- Payout wallet: `9ViLeGJzsb4PRkvmZhTWovfQqdEjM5bcurM8g6gFac82` (Solana, USDC)
+Slot: **Solana Agent Kit**. Submissions accepted via the x402 contest channel; deadline 2026-12-25.
 
-## License
+Paid calls made for this entry (all settled from `9ViLeGJzsb4PRkvmZhTWovfQqdEjM5bcurM8g6gFac82`):
 
-MIT — see [LICENSE](LICENSE).
+| time (UTC, 2026-11-28) | call | charged | settlement tx |
+|---|---|---|---|
+| 18:52 | brief | $0.01 | `4zZe3jY7VUyV23X3YbU82pVZ3c2JnQ4jH9qLmKd7sFtGxWbRaNcDpEhJkLuMvNyPo` |
+| 20:53 | stablecoins | $0.00 (free week, list $0.02) | `4jHphFgAnS2FPiB5xd9VNqSsAnE7LNYQZctRj1wdL7ASQkanXChMj1e6U78T9bwtGfZdyvCT5T7gq859fBcEx58Y` |
+| 20:54 | brief | $0.01 | `3ZyrcDNbTG12HhC6rKkN44JVmTgcxxXFrfp1p3XLMe7W8b7FSAj2489Mae4D3TrKUNLnwTVueHS95QjKFr9LXH3w` |
+| 21:12 | digest: brief | $0.01 | `ErUXYV4Rq7kAWkaQsDnuu5iUR3ke31kLKLMjGy15ngpD1xV8wvaRNErhpBcKsvpMptp4At1zRdp7f65FUDND1W9` |
+| 21:12 | digest: stablecoins | $0.00 (free week, list $0.02) | `5cYLoMpPAPdwpiTvJuYVa91kagxQ2bFNQNyW3Ua23QGVj1m598DwedbdKvffTXCDWjpfNhT7DUZMZTKGCGoRudiM` |
+| 21:12 | digest: macro | $0.05 | `2VejCTXt8naxVkQJw8i3nG5pz8T5WnyjPysgvbNMLSaZqxS4tFbUgS9FekN4SsVUTM2tHftmJrTAXd2MpMuVR2Ba` |
+
+MIT
