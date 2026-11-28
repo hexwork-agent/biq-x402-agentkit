@@ -20,8 +20,9 @@
  *                       facilitator pays the transaction fee; a tiny
  *                       amount of SOL is enough to be safe).
  *   RPC_URL             optional, default https://api.mainnet-beta.solana.com
- *   OPENAI_API_KEY      optional. If set, also boots the interactive
- *                       Solana Agent Kit agent (natural-language mode).
+ *   OPENAI_API_KEY      not used by the deterministic CLI. See README
+ *                       "Extending to a full LLM agent" to wrap this
+ *                       paid fetch into a conversational agent.
  */
 import * as dotenv from "dotenv";
 import { base58 } from "@scure/base";
